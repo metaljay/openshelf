@@ -1,6 +1,8 @@
 package io.github.wingedpanther.openshelf
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -42,5 +44,16 @@ class HashCheckTest {
         val bytes = ByteArray(200 * 1024) { (it * 31).toByte() }
         val expected = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         assertEquals(HashCheck.MATCHES, hashCheck(expected, file(bytes)))
+    }
+
+    @Test fun githubDigestGivesTheHex() {
+        assertEquals(abc, githubSha256(JSONObject().put("digest", "sha256:$abc")))
+    }
+
+    @Test fun githubDigestThatIsMissingOrNotUsableGivesNull() {
+        assertNull(githubSha256(JSONObject()))
+        assertNull(githubSha256(JSONObject().put("digest", JSONObject.NULL)))
+        assertNull(githubSha256(JSONObject().put("digest", "sha512:$abc")))
+        assertNull(githubSha256(JSONObject().put("digest", "sha256:ba7816bf")))
     }
 }
