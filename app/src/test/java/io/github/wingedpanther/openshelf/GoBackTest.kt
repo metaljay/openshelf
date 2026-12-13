@@ -3,6 +3,8 @@ package io.github.wingedpanther.openshelf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class GoBackTest {
     private val tags = listOf("v1.5.0", "v1.4.2", "1.4.1")
@@ -84,5 +86,22 @@ class GoBackTest {
         assertEquals(GoBackPlan.WRONG_APP, goBackPlan("a.b", "c.d", 41, 42))
         assertEquals(GoBackPlan.WRONG_APP, goBackPlan("a.b", "c.d", 43, 42))
         assertEquals(GoBackPlan.WRONG_APP, goBackPlan("a.b", null, 41, 42))
+    }
+
+    @Test fun goBackFileOnlyFromTheApkCache() {
+        val root = Files.createTempDirectory("goback").toFile()
+        try {
+            val cache = File(root, "apks").apply { mkdirs() }
+            val apk = File(cache, "a-v1.apk").apply { writeText("x") }
+            val outside = File(root, "a-v1.apk").apply { writeText("x") }
+            assertEquals(apk, goBackFile(apk.path, cache))
+            assertNull(goBackFile(File(cache, "gone.apk").path, cache))
+            assertNull(goBackFile(outside.path, cache))
+            assertNull(goBackFile(File(cache, "../a-v1.apk").path, cache))
+            assertNull(goBackFile(cache.path, cache))
+            assertNull(goBackFile(null, cache))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

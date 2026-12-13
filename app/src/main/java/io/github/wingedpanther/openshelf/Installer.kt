@@ -90,6 +90,9 @@ internal fun isDowngrade(installedVersionName: String?, tag: String): Boolean =
 internal fun goBackTo(prev: String?, installedVersionName: String?): String? =
     prev?.takeIf { isDowngrade(installedVersionName, it) }
 
+internal fun goBackFile(path: String?, cacheDir: File): File? =
+    path?.let(::File)?.takeIf { it.isFile && it.parentFile?.canonicalFile == cacheDir.canonicalFile }
+
 internal enum class GoBackPlan { UNINSTALL_FIRST, INSTALL_DIRECT, WRONG_APP }
 
 internal fun goBackPlan(targetPkg: String, filePkg: String?, fileVersionCode: Long, installedVersionCode: Long?): GoBackPlan = when {
@@ -218,27 +221,27 @@ object Installer {
             return
         }
         noteInstall(appCtx, target, Device.installed(appCtx, target.pkg))
-        installFile(appCtx, app, target, file, ask)
+        installFile(appCtx, app.id, target.pkg, file, ask)
     }
 
-    private suspend fun installFile(appCtx: Context, app: App, target: App, file: File, ask: Boolean = false) {
-        jobs[app.id] = Job.Installing
+    private suspend fun installFile(appCtx: Context, id: String, pkg: String, file: File, ask: Boolean = false) {
+        jobs[id] = Job.Installing
         val session = try {
-            withContext(Dispatchers.IO) { commit(appCtx, target, file, ask) }
+            withContext(Dispatchers.IO) { commit(appCtx, id, pkg, file, ask) }
         } catch (e: Exception) {
-            if (!handOff(appCtx, app.id, file)) throw e
+            if (!handOff(appCtx, id, file)) throw e
             null
         }
         if (session != null) {
-            current[app.id] = session
+            current[id] = session
             delay(INSTALL_TIMEOUT)
-            fun waiting() = current[app.id] == session && session !in answered && jobs[app.id] == Job.Installing
+            fun waiting() = current[id] == session && session !in answered && jobs[id] == Job.Installing
             while (waiting() && !onScreen) delay(RECHECK)
             if (waiting()) {
                 runCatching { appCtx.packageManager.packageInstaller.abandonSession(session) }
                 answered(session)
-                if (!handOff(appCtx, app.id, file)) failed(app.id, str(R.string.err_install_timeout))
-                settled(appCtx, app.id)
+                if (!handOff(appCtx, id, file)) failed(id, str(R.string.err_install_timeout))
+                settled(appCtx, id)
             }
         }
     }
@@ -378,10 +381,10 @@ object Installer {
         }
     }
 
-    private fun commit(ctx: Context, app: App, file: File, ask: Boolean): Int {
+    private fun commit(ctx: Context, id: String, pkg: String, file: File, ask: Boolean): Int {
         val pi = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            if (app.pkg.isNotEmpty()) setAppPackageName(app.pkg)
+            if (pkg.isNotEmpty()) setAppPackageName(pkg)
             setSize(file.length())
             if (Build.VERSION.SDK_INT >= 31 && !ask) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
@@ -391,7 +394,7 @@ object Installer {
                 file.inputStream().use { it.copyTo(out) }
                 session.fsync(out)
             }
-            val intent = Intent(ctx, InstallResultReceiver::class.java).putExtra("appId", app.id).putExtra("apk", file.path).putExtra("session", sessionId)
+            val intent = Intent(ctx, InstallResultReceiver::class.java).putExtra("appId", id).putExtra("apk", file.path).putExtra("session", sessionId)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             session.commit(PendingIntent.getBroadcast(ctx, sessionId, intent, flags).intentSender)
         }
@@ -459,7 +462,7 @@ object Installer {
 
     private class Record(val pkg: String, val tag: String, val before: String?, val previous: String?)
     private val records = HashMap<String, Record>()
-    private val goBacks = HashMap<String, Pair<App, File>>()
+    private val goBacks = HashMap<String, Pair<String, File>>()
     private val removed = HashSet<String>()
 
     private fun noteInstall(ctx: Context, target: App, before: Installed?) {
@@ -493,12 +496,12 @@ object Installer {
             }
             noteInstall(appCtx, target, before)
             if (plan == GoBackPlan.INSTALL_DIRECT) {
-                installFile(appCtx, target, target, file)
+                installFile(appCtx, target.id, target.pkg, file)
                 return@launchTracked
             }
-            goBacks[target.id] = target to file
+            goBacks[target.id] = target.pkg to file
             jobs[target.id] = Job.Installing
-            val intent = Intent(appCtx, InstallResultReceiver::class.java).putExtra("appId", target.id).putExtra("apk", file.path).putExtra("goBack", true)
+            val intent = Intent(appCtx, InstallResultReceiver::class.java).putExtra("appId", target.id).putExtra("apk", file.path).putExtra("pkg", target.pkg).putExtra("goBack", true)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             try {
                 appCtx.packageManager.packageInstaller.uninstall(target.pkg, PendingIntent.getBroadcast(appCtx, target.id.hashCode(), intent, flags).intentSender)
@@ -516,13 +519,20 @@ object Installer {
         }
     }
 
-    fun uninstalled(ctx: Context, id: String) {
-        val (target, file) = goBacks.remove(id) ?: run {
-            failed(id, str(R.string.err_generic))
+    fun uninstalled(ctx: Context, id: String, apk: String?, removedPkg: String?) {
+        val appCtx = ctx.applicationContext
+        removed.add(id)
+        goBacks.remove(id)?.let { (pkg, file) ->
+            launchTracked(id) { installFile(appCtx, id, pkg, file) }
             return
         }
-        removed.add(id)
-        launchTracked(id) { installFile(ctx.applicationContext, target, target, file) }
+        // Open Shelf was closed while Android's uninstall screen was open: the file it checked is still in the cache.
+        val file = goBackFile(apk, Device.cacheDir(appCtx)) ?: return failed(id, str(R.string.back_cancelled))
+        launchTracked(id) {
+            val pkg = withContext(Dispatchers.IO) { appCtx.packageManager.getPackageArchiveInfo(file.path, 0)?.packageName }
+                ?.takeIf { it == removedPkg } ?: return@launchTracked failed(id, str(R.string.back_cancelled))
+            installFile(appCtx, id, pkg, file)
+        }
     }
 
     private val direct = HashMap<String, ManualLink>()
@@ -557,6 +567,10 @@ object Installer {
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getStringExtra("appId") ?: return
+        if (!L.ready) {
+            Prefs.init(ctx)
+            L.init(ctx)
+        }
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Installer.answered(intent.getIntExtra("session", -1))
@@ -565,7 +579,7 @@ class InstallResultReceiver : BroadcastReceiver() {
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> Installer.confirm(ctx, intent)
             PackageInstaller.STATUS_SUCCESS ->
-                if (intent.getBooleanExtra("goBack", false)) Installer.uninstalled(ctx.applicationContext, id) else Installer.finished(ctx.applicationContext, id)
+                if (intent.getBooleanExtra("goBack", false)) Installer.uninstalled(ctx.applicationContext, id, intent.getStringExtra("apk"), intent.getStringExtra("pkg")) else Installer.finished(ctx.applicationContext, id)
             PackageInstaller.STATUS_FAILURE_ABORTED -> Installer.cancelled(id)
             PackageInstaller.STATUS_FAILURE_CONFLICT ->
                 Installer.failed(id, str(R.string.err_conflict))

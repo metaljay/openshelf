@@ -524,6 +524,7 @@ object L {
     private lateinit var app: Context
     private var current by mutableStateOf<android.content.res.Resources?>(null)
     val res: android.content.res.Resources get() = current!!
+    val ready get() = current != null
 
     fun init(ctx: Context) {
         app = ctx.applicationContext

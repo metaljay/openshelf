@@ -1189,10 +1189,10 @@ private fun OlderDialog(app: App, release: Release, installed: Installed?, onClo
                 Modifier.padding(top = 22.dp).fillMaxWidth(),
                 horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
             ) {
-                Pill(str(R.string.action_cancel), onClose, requester = if (target == null) goRequester else null)
+                Pill(str(R.string.action_cancel), onClose, requester = if (target == null || backwards) goRequester else null)
                 if (target != null) {
                     Spacer(Modifier.width(10.dp))
-                    if (backwards) Pill(str(R.string.back_go), { Installer.goBack(ctx, target); onClose() }, solid = true, icon = Icons.Trash, requester = goRequester)
+                    if (backwards) Pill(str(R.string.back_go), { Installer.goBack(ctx, target); onClose() }, solid = true, icon = Icons.Trash)
                     else Pill(str(R.string.action_install_size, Fmt.mb(pickApk(target).size)), { Installer.start(ctx, target); onClose() },
                         solid = true, icon = Icons.Download, requester = goRequester)
                 }
